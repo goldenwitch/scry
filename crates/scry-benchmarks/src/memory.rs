@@ -469,8 +469,27 @@ fn expression_json(expression: &CostExpression) -> Value {
 }
 
 fn write_artifact(artifact: &MemoryArtifact, path: &Path) -> Result<(), String> {
+    create_parent(path)?;
     let text = serialize_artifact(artifact)?;
     fs::write(path, text).map_err(|error| error.to_string())
+}
+
+/// Creates the missing parent directory of `path`, as the baseline artifact
+/// writer does. A bare file name has an empty parent, which is the current
+/// directory and already exists.
+fn create_parent(path: &Path) -> Result<(), String> {
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return Ok(());
+    };
+    fs::create_dir_all(parent).map_err(|error| {
+        format!(
+            "cannot create memory artifact directory {}: {error}",
+            parent.display()
+        )
+    })
 }
 
 fn check_artifact(artifact: &MemoryArtifact, path: &Path) -> Result<(), String> {
@@ -503,4 +522,32 @@ fn serialize_artifact(artifact: &MemoryArtifact) -> Result<String, String> {
     let mut text = serde_json::to_string_pretty(artifact).map_err(|error| error.to_string())?;
     text.push('\n');
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::create_parent;
+
+    #[test]
+    fn a_missing_nested_parent_is_created() {
+        let root = std::env::temp_dir().join(format!(
+            "scry-benchmarks-memory-parent-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let path = root.join("nested").join("deeper").join("memory.json");
+        assert!(create_parent(&path).is_ok());
+        assert!(root.join("nested").join("deeper").is_dir());
+        // An existing parent is not an error either.
+        assert!(create_parent(&path).is_ok());
+        assert!(fs::remove_dir_all(&root).is_ok());
+    }
+
+    #[test]
+    fn a_bare_file_name_needs_no_parent() {
+        assert!(create_parent(Path::new("memory.json")).is_ok());
+    }
 }

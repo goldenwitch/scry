@@ -199,7 +199,8 @@ cargo run --quiet --locked --package scry-benchmarks -- --cache /tmp/scry-model-
 product passage pipeline and reports exact source/token/span/vector
 relationships alongside process-local native-memory diagnostics. The pipeline
 owns a 32-span passage boundary; it is not a benchmark argument. `--memory` generates
-`benchmarks/memory-v1.json`; its Grimoire
+`benchmarks/memory-v1.json`, or the path given with `--memory-output PATH`,
+creating that path's parent directory when it is missing; its Grimoire
 projections compare named microbatch scenarios using the pinned model
 dimension, dtype width, padded sequence length, and measured scale span count.
 The artifact can show the logical difference between one active raw tensor and
