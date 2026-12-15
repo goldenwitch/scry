@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, Write};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use scry::{Count, Embed, HandleRefusal, Query, Slice, Store, Text};
 use serde::Deserialize;
@@ -126,6 +126,7 @@ impl Server {
             "search" => self.search(arguments),
             "neighbours" => self.neighbours(arguments),
             "provenance" => self.provenance(arguments),
+            "list" => self.list(arguments),
             _ => Err(ToolError::new(
                 "unknown_tool",
                 format!("unknown tool: {name}"),
@@ -205,6 +206,24 @@ impl Server {
             Err(error) => Err(ToolError::new("io", error.to_string())),
         }
     }
+
+    fn list(&self, arguments: Value) -> Result<Value, ToolError> {
+        // A tool with no arguments may be called with none at all, so an
+        // absent argument object reads as an empty one; anything else must
+        // still be an object with nothing in it.
+        let arguments = if arguments.is_null() {
+            json!({})
+        } else {
+            arguments
+        };
+        let ListArguments {} = parse_arguments::<ListArguments>(arguments)?;
+        let listings = self
+            .store
+            .list()
+            .map_err(|error| ToolError::new("io", error.to_string()))?;
+        crate::wire::listings(&listings, SystemTime::now())
+            .map_err(|error| ToolError::new("serialization", error))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,6 +268,10 @@ struct HandleArguments {
 struct ProvenanceArguments {
     handle: HandleWire,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListArguments {}
 
 struct ToolError {
     kind: String,
@@ -369,7 +392,68 @@ fn tools() -> Value {
                 &json!({ "handle": handle_schema() }),
                 &["handle"],
             ),
+            list_tool(),
         ],
+    })
+}
+
+/// `list` is the one read-only tool whose answer a caller plans against, so
+/// it advertises the shape of that answer and says that it changes nothing.
+fn list_tool() -> Value {
+    let mut tool = tool(
+        "list",
+        "List every origin the corpus holds, in canonical order, with its fetch time, ttl, \
+         and whether it has expired now. Reads only: fetches, embeds, and writes nothing.",
+        &json!({}),
+        &[],
+    );
+    if let Some(tool) = tool.as_object_mut() {
+        tool.insert("outputSchema".to_owned(), list_output_schema());
+        tool.insert(
+            "annotations".to_owned(),
+            json!({
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            }),
+        );
+    }
+    tool
+}
+
+fn list_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "origin": { "type": "string" },
+                        "fetched_at": {
+                            "type": "object",
+                            "properties": {
+                                "unix_seconds": { "type": "integer", "minimum": 0 },
+                                "nanoseconds": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 999_999_999,
+                                },
+                            },
+                            "required": ["unix_seconds", "nanoseconds"],
+                            "additionalProperties": false,
+                        },
+                        "ttl_seconds": { "type": "integer", "minimum": 0 },
+                        "expired": { "type": "boolean" },
+                    },
+                    "required": ["origin", "fetched_at", "ttl_seconds", "expired"],
+                    "additionalProperties": false,
+                },
+            },
+        },
+        "required": ["items"],
+        "additionalProperties": false,
     })
 }
 
@@ -401,4 +485,60 @@ fn handle_schema() -> Value {
         "required": ["origin", "start", "end", "digest"],
         "additionalProperties": false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::tools;
+
+    #[test]
+    fn list_is_advertised_as_a_read_only_tool_with_its_answer_shape() {
+        let advertised = tools();
+        let names = advertised
+            .pointer("/tools")
+            .and_then(Value::as_array)
+            .map(|tools| {
+                tools
+                    .iter()
+                    .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+            });
+        assert_eq!(
+            names,
+            Some(vec![
+                "add",
+                "delete",
+                "search",
+                "neighbours",
+                "provenance",
+                "list"
+            ])
+        );
+        let Some(list) = advertised.pointer("/tools/5") else {
+            unreachable!()
+        };
+        assert_eq!(
+            list.get("inputSchema"),
+            Some(&json!({
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false,
+            }))
+        );
+        assert_eq!(
+            list.pointer("/annotations/readOnlyHint"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            list.pointer("/outputSchema/required"),
+            Some(&json!(["items"]))
+        );
+        assert_eq!(
+            list.pointer("/outputSchema/properties/items/items/required"),
+            Some(&json!(["origin", "fetched_at", "ttl_seconds", "expired"]))
+        );
+    }
 }

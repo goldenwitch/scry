@@ -5,7 +5,7 @@
 //! migrating anything: a store written under another number does not open.
 
 use std::io;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hmac_sha256::Hash;
 
@@ -134,20 +134,8 @@ pub(super) fn decode(
     bytes: &[u8],
     model: &Model,
 ) -> io::Result<(Document, Vec<Embedding>)> {
-    let Some(split) = bytes.len().checked_sub(CHECKSUM) else {
-        return Err(invalid());
-    };
-    let Some((body, checksum)) = bytes.split_at_checked(split) else {
-        return Err(invalid());
-    };
-    if Hash::hash(body).as_slice() != checksum {
-        return Err(invalid());
-    }
-    let mut reader = Reader(body);
-    let fetched_at = UNIX_EPOCH
-        .checked_add(reader.duration()?)
-        .ok_or_else(invalid)?;
-    let ttl = reader.duration()?;
+    let mut reader = Reader(verified(bytes)?);
+    let (fetched_at, ttl) = reader.age()?;
     let length = reader.length()?;
     let text = Text::from_utf8(reader.take(length)?.to_vec()).ok_or_else(invalid)?;
     let cuts = reader.length()?;
@@ -174,6 +162,35 @@ pub(super) fn decode(
     let document =
         Document::new(origin.clone(), text, fetched_at, ttl, spans).ok_or_else(invalid)?;
     Ok((document, embeddings))
+}
+
+/// When the document filed in `bytes` was read, and the ttl given for it.
+///
+/// The checksum is read first, as [`decode`] reads it, so neither fact is
+/// believed before the record says it is the one that was written. Nothing
+/// after the two is decoded: the text and the vectors are not what this
+/// answers, and a walk over a whole corpus should not have to hold them.
+///
+/// # Errors
+///
+/// Bytes that are not what this layout writes, and bytes that are not the ones
+/// [`encode`] left here.
+pub(super) fn freshness(bytes: &[u8]) -> io::Result<(SystemTime, Duration)> {
+    Reader(verified(bytes)?).age()
+}
+
+/// The body of a record whose checksum agrees with it.
+fn verified(bytes: &[u8]) -> io::Result<&[u8]> {
+    let Some(split) = bytes.len().checked_sub(CHECKSUM) else {
+        return Err(invalid());
+    };
+    let Some((body, checksum)) = bytes.split_at_checked(split) else {
+        return Err(invalid());
+    };
+    if Hash::hash(body).as_slice() != checksum {
+        return Err(invalid());
+    }
+    Ok(body)
 }
 
 /// A length as the eight bytes it is written as.
@@ -234,6 +251,15 @@ impl<'a> Reader<'a> {
     fn float(&mut self) -> io::Result<f32> {
         let bytes: [u8; 4] = self.take(4)?.try_into().map_err(|_| invalid())?;
         Ok(f32::from_le_bytes(bytes))
+    }
+
+    /// `fetched_at` and `ttl`, which open every record.
+    fn age(&mut self) -> io::Result<(SystemTime, Duration)> {
+        let fetched_at = UNIX_EPOCH
+            .checked_add(self.duration()?)
+            .ok_or_else(invalid)?;
+        let ttl = self.duration()?;
+        Ok((fetched_at, ttl))
     }
 
     fn duration(&mut self) -> io::Result<Duration> {

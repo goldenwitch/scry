@@ -103,6 +103,6 @@ and every handle it hands back is verified against the text there now.
 - **No routing layer.** There are no collections to dispatch between.
 - **No duplicated text.** A chunk is `(origin, span)`, so its text is projected
   from the document rather than stored a second time.
-- **No enumeration.** No verb lists the corpus, so an agent deletes origins it
-  remembers. `search` walks the store to scan it; nothing hands that walk to a
-  caller.
+- **Enumeration without content.** `list` names every origin held, with its
+  `fetched_at` and `ttl`, and nothing else: no text, no vector, and no write.
+  `search` walks the store to scan it; nothing hands that walk to a caller.
