@@ -9,7 +9,7 @@ For each harness, the support surface includes:
 
 - instructions for getting started;
 - a configuration that starts the local `scry-mcp` stdio server;
-- a check that the harness discovers and invokes the five tools; and
+- a check that the harness discovers and invokes the six tools; and
 - an automated integration check where the harness provides a usable CI
   surface.
 
@@ -57,7 +57,7 @@ claude mcp get scry
 
 The repository includes [`.vscode/mcp.json`](../.vscode/mcp.json). Open the
 repository in VS Code, allow the `scry` server to start, and use the MCP server
-list to confirm that it is running and that five tools were discovered.
+list to confirm that it is running and that six tools were discovered.
 
 The checked-in configuration runs Cargo with the workspace corpus at
 `${workspaceFolder}/scry.redb` and the model cache at
@@ -77,15 +77,16 @@ Check the configuration with:
 codex mcp list
 ```
 
-The server should appear in the list with the five scry tools.
+The server should appear in the list with the six scry tools.
 
 ## Automated checks
 
 [`crates/scry-mcp/tests/e2e.rs`](../crates/scry-mcp/tests/e2e.rs) starts the
 actual binary and drives `initialize`, discovery, `add`, `search`, handle
 exchange, `provenance`, `neighbours`, `delete`, and the resulting `Gone`
-response over stdio. It is the current process-level integration check and can
-be run with:
+response over stdio. A second process test drives `list` over empty, fresh,
+expired, and multiple-origin corpora. Together they are the current
+process-level integration check and can be run with:
 
 ```text
 cargo test --workspace --all-targets

@@ -1,6 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use scry::{AddOutcome, AddRefusal, AddReport, AddResult, Handle, Hit, Passage, Provenance};
+use scry::{
+    AddOutcome, AddRefusal, AddReport, AddResult, Handle, Hit, Listing, Passage, Provenance,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -76,6 +78,19 @@ struct ProvenanceWire {
 }
 
 #[derive(Debug, Serialize)]
+struct ListItemWire {
+    origin: String,
+    fetched_at: TimestampWire,
+    ttl_seconds: u64,
+    expired: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ListWire {
+    items: Vec<ListItemWire>,
+}
+
+#[derive(Debug, Serialize)]
 struct AddItemWire {
     origin: String,
     status: &'static str,
@@ -129,6 +144,23 @@ pub(crate) fn provenance(value: &Provenance) -> Result<Value, String> {
         ttl_seconds: value.ttl().as_secs(),
     })
     .map_err(|error| error.to_string())
+}
+
+/// The listing, with `expired` judged against `now`, the one moment the whole
+/// answer is judged at.
+pub(crate) fn listings(value: &[Listing], now: SystemTime) -> Result<Value, String> {
+    let items = value
+        .iter()
+        .map(|listing| {
+            Ok(ListItemWire {
+                origin: listing.origin().to_string(),
+                fetched_at: timestamp(listing.fetched_at())?,
+                ttl_seconds: listing.ttl().as_secs(),
+                expired: listing.expired(now),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    serde_json::to_value(ListWire { items }).map_err(|error| error.to_string())
 }
 
 fn add_item(value: &AddResult) -> AddItemWire {
@@ -251,7 +283,9 @@ fn hex_value(byte: u8) -> Option<u8> {
 mod tests {
     use serde_json::json;
 
-    use super::{AddErrorWire, AddItemWire, add_report_items};
+    use super::{
+        AddErrorWire, AddItemWire, ListItemWire, ListWire, TimestampWire, add_report_items,
+    };
 
     fn item(origin: &str, status: &'static str, error: Option<AddErrorWire>) -> AddItemWire {
         AddItemWire {
@@ -322,6 +356,54 @@ mod tests {
                         "error": { "kind": "io", "message": "processing failed" },
                     },
                     { "origin": "c.md", "status": "not_attempted" },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_listing_carries_each_origin_with_its_age_and_expiry() {
+        let listing = ListWire {
+            items: vec![
+                ListItemWire {
+                    origin: "a.md".to_owned(),
+                    fetched_at: TimestampWire {
+                        unix_seconds: 1_700_000_000,
+                        nanoseconds: 5,
+                    },
+                    ttl_seconds: 0,
+                    expired: true,
+                },
+                ListItemWire {
+                    origin: "b.md".to_owned(),
+                    fetched_at: TimestampWire {
+                        unix_seconds: 1_700_000_100,
+                        nanoseconds: 0,
+                    },
+                    ttl_seconds: 3600,
+                    expired: false,
+                },
+            ],
+        };
+        let Ok(value) = serde_json::to_value(listing) else {
+            unreachable!()
+        };
+        assert_eq!(
+            value,
+            json!({
+                "items": [
+                    {
+                        "origin": "a.md",
+                        "fetched_at": { "unix_seconds": 1_700_000_000, "nanoseconds": 5 },
+                        "ttl_seconds": 0,
+                        "expired": true,
+                    },
+                    {
+                        "origin": "b.md",
+                        "fetched_at": { "unix_seconds": 1_700_000_100, "nanoseconds": 0 },
+                        "ttl_seconds": 3600,
+                        "expired": false,
+                    },
                 ],
             })
         );

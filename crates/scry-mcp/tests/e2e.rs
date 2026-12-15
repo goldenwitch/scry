@@ -2,8 +2,8 @@
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -159,7 +159,14 @@ fn mcp_drives_the_library_from_add_through_gone() -> Result<(), Box<dyn std::err
         .collect::<Vec<_>>();
     assert_eq!(
         names,
-        vec!["add", "delete", "search", "neighbours", "provenance"]
+        vec![
+            "add",
+            "delete",
+            "search",
+            "neighbours",
+            "provenance",
+            "list"
+        ]
     );
 
     let add_tool = tools
@@ -468,6 +475,300 @@ fn mcp_drives_the_library_from_add_through_gone() -> Result<(), Box<dyn std::err
     assert!(status.success());
     fs::remove_dir_all(directory)?;
     Ok(())
+}
+
+/// `list` over the real process: an empty corpus, then fresh, expired and
+/// several origins at once, and evidence that listing neither fetches nor
+/// writes.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mcp_lists_held_origins_and_their_freshness() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = scratch_directory()?;
+    let fresh = directory.join("fresh.md");
+    fs::write(&fresh, "The heron waits in the shallows for a fish.")?;
+    let expiring = directory.join("expiring.md");
+    fs::write(&expiring, "The kettle whistles when the water boils.")?;
+    let third = directory.join("third.md");
+    fs::write(&third, "The orchard is pruned before the buds open.")?;
+    let fresh_path = utf8(&fresh)?;
+    let expiring_path = utf8(&expiring)?;
+    let third_path = utf8(&third)?;
+    let store = directory.join("corpus.redb");
+    let mut session = Session::start(&store)?;
+
+    let listed = session.tools()?;
+    let list_tool = listed
+        .iter()
+        .find(|tool| tool.get("name") == Some(&json!("list")))
+        .ok_or_else(|| io::Error::other("tools/list returned no list tool"))?;
+    assert_eq!(
+        list_tool.get("inputSchema"),
+        Some(&json!({
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": false,
+        }))
+    );
+    assert_eq!(
+        list_tool
+            .get("annotations")
+            .and_then(|annotations| annotations.get("readOnlyHint")),
+        Some(&json!(true))
+    );
+    let output_schema = list_tool
+        .get("outputSchema")
+        .ok_or_else(|| io::Error::other("list advertised no output schema"))?;
+    assert_eq!(output_schema.get("required"), Some(&json!(["items"])));
+    assert_eq!(
+        output_schema
+            .pointer("/properties/items/items/required")
+            .cloned(),
+        Some(json!(["origin", "fetched_at", "ttl_seconds", "expired"]))
+    );
+
+    // An empty corpus lists as nothing, with or without an argument object.
+    let empty = session.call("list", json!({}))?;
+    assert_eq!(is_error(&empty), Some(false));
+    assert_eq!(structured(&empty)?, &json!({ "items": [] }));
+    let bare_id = session.next_id();
+    let bare = session.request(json!({
+        "jsonrpc": "2.0",
+        "id": bare_id,
+        "method": "tools/call",
+        "params": { "name": "list" },
+    }))?;
+    assert_eq!(structured(&bare)?, &json!({ "items": [] }));
+
+    // list takes no arguments, and says so rather than ignoring one.
+    let extra = session.call("list", json!({ "origin": &fresh_path }))?;
+    assert_eq!(is_error(&extra), Some(true));
+    assert_eq!(
+        structured(&extra)?
+            .pointer("/error/kind")
+            .and_then(Value::as_str),
+        Some("invalid_input")
+    );
+
+    // One fresh origin.
+    let added = session.call(
+        "add",
+        json!({ "origins": [&fresh_path], "ttl_seconds": 3600 }),
+    )?;
+    assert_eq!(structured(&added)?.get("status"), Some(&json!("complete")));
+    let one = session.call("list", json!({}))?;
+    let one_items = items(&one)?;
+    assert_eq!(one_items.len(), 1);
+    let fresh_item = one_items
+        .first()
+        .ok_or_else(|| io::Error::other("list returned no item"))?;
+    assert_eq!(fresh_item.get("origin"), Some(&json!(fresh_path)));
+    assert_eq!(fresh_item.get("ttl_seconds"), Some(&json!(3600)));
+    assert_eq!(fresh_item.get("expired"), Some(&json!(false)));
+    let fresh_fetched_at = fresh_item
+        .get("fetched_at")
+        .cloned()
+        .ok_or_else(|| io::Error::other("list item had no fetched_at"))?;
+    assert!(
+        fresh_fetched_at
+            .get("unix_seconds")
+            .and_then(Value::as_u64)
+            .is_some_and(|seconds| seconds > 0)
+    );
+    assert!(
+        fresh_fetched_at
+            .get("nanoseconds")
+            .and_then(Value::as_u64)
+            .is_some_and(|nanoseconds| nanoseconds < 1_000_000_000)
+    );
+
+    // An origin added with a ttl of zero has expired by the time it is listed,
+    // and a third origin shows the listing is in canonical order across them
+    // all, whatever order they were added in.
+    let more = session.call(
+        "add",
+        json!({ "origins": [&third_path, &expiring_path], "ttl_seconds": 0 }),
+    )?;
+    assert_eq!(structured(&more)?.get("status"), Some(&json!("complete")));
+    let many = session.call("list", json!({}))?;
+    assert_eq!(is_error(&many), Some(false));
+    let many_items = items(&many)?;
+    let origins = many_items
+        .iter()
+        .map(|item| item.get("origin").and_then(Value::as_str))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| io::Error::other("a list item had no origin"))?;
+    let mut expected = vec![
+        fresh_path.as_str(),
+        expiring_path.as_str(),
+        third_path.as_str(),
+    ];
+    expected.sort_unstable();
+    assert_eq!(origins, expected);
+    let item_for = |origin: &str| {
+        many_items
+            .iter()
+            .find(|item| item.get("origin").and_then(Value::as_str) == Some(origin))
+            .cloned()
+    };
+    let expired_item =
+        item_for(&expiring_path).ok_or_else(|| io::Error::other("expiring origin not listed"))?;
+    assert_eq!(expired_item.get("ttl_seconds"), Some(&json!(0)));
+    assert_eq!(expired_item.get("expired"), Some(&json!(true)));
+    assert_eq!(
+        item_for(&third_path).and_then(|item| item.get("expired").cloned()),
+        Some(json!(true))
+    );
+    // Listing did not refresh the fresh origin: its fetch time is unchanged.
+    assert_eq!(
+        item_for(&fresh_path).and_then(|item| item.get("fetched_at").cloned()),
+        Some(fresh_fetched_at.clone())
+    );
+    assert_eq!(
+        item_for(&fresh_path).and_then(|item| item.get("expired").cloned()),
+        Some(json!(false))
+    );
+
+    // Listing contacts no origin and writes nothing: with the source files
+    // gone, the answer is the same and the store's bytes do not change.
+    fs::remove_file(&fresh)?;
+    fs::remove_file(&expiring)?;
+    fs::remove_file(&third)?;
+    let before = fs::read(&store)?;
+    let again = session.call("list", json!({}))?;
+    let after = fs::read(&store)?;
+    assert_eq!(before, after);
+    assert_eq!(structured(&again)?, structured(&many)?);
+
+    // A deleted origin leaves the listing.
+    let deleted = session.call("delete", json!({ "origin": &expiring_path }))?;
+    assert_eq!(structured(&deleted)?, &json!({}));
+    let remaining = session.call("list", json!({}))?;
+    let remaining_origins = items(&remaining)?
+        .iter()
+        .filter_map(|item| item.get("origin").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut expected = vec![fresh_path, third_path];
+    expected.sort_unstable();
+    assert_eq!(remaining_origins, expected);
+
+    session.finish()?;
+    fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+/// A spawned `scry-mcp` that has completed initialization.
+struct Session {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Session {
+    fn start(store: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let cache_path = std::env::temp_dir().join("scry-model-cache");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_scry-mcp"))
+            .arg("--store")
+            .arg(store)
+            .arg("--cache")
+            .arg(&cache_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("MCP stdin was not available"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("MCP stdout was not available"))?;
+        let mut session = Self {
+            child,
+            input,
+            output: BufReader::new(stdout),
+            id: 0,
+        };
+        let id = session.next_id();
+        let initialized = session.request(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "scry-mcp-e2e", "version": "0.1.0" },
+            },
+        }))?;
+        assert_eq!(
+            initialized.pointer("/result/protocolVersion"),
+            Some(&json!("2025-06-18"))
+        );
+        notification(
+            &mut session.input,
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        )?;
+        Ok(session)
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.id += 1;
+        self.id
+    }
+
+    fn request(&mut self, message: Value) -> Result<Value, Box<dyn std::error::Error>> {
+        request(&mut self.input, &mut self.output, message)
+    }
+
+    fn tools(&mut self) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        let id = self.next_id();
+        let listed = self.request(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" }))?;
+        listed
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| io::Error::other("tools/list returned no tools").into())
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn call(&mut self, name: &str, arguments: Value) -> Result<Value, Box<dyn std::error::Error>> {
+        let id = self.next_id();
+        self.request(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        }))
+    }
+
+    fn finish(self) -> Result<(), Box<dyn std::error::Error>> {
+        let Self {
+            mut child, input, ..
+        } = self;
+        drop(input);
+        let status = child.wait()?;
+        assert!(status.success());
+        Ok(())
+    }
+}
+
+fn utf8(path: &Path) -> io::Result<String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("path was not UTF-8"))
+}
+
+fn is_error(response: &Value) -> Option<bool> {
+    response.pointer("/result/isError").and_then(Value::as_bool)
+}
+
+fn items(response: &Value) -> Result<&Vec<Value>, Box<dyn std::error::Error>> {
+    structured(response)?
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| io::Error::other("list returned no items").into())
 }
 
 fn scratch_directory() -> io::Result<PathBuf> {

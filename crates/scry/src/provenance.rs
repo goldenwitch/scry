@@ -81,9 +81,15 @@ impl Provenance {
     /// representable range and no answer to invent.
     #[must_use]
     pub fn expired(&self, now: SystemTime) -> bool {
-        now.duration_since(self.fetched_at)
-            .is_ok_and(|age| age > self.ttl)
+        expired(self.fetched_at, self.ttl, now)
     }
+}
+
+/// The `expired` projection, over the two facts a document holds about its
+/// age. [`Provenance::expired`] and [`Listing::expired`](crate::Listing::expired)
+/// both answer with it, so the two cannot come to disagree about one document.
+pub(crate) fn expired(fetched_at: SystemTime, ttl: Duration, now: SystemTime) -> bool {
+    now.duration_since(fetched_at).is_ok_and(|age| age > ttl)
 }
 
 impl ProvenanceVerb for Store {

@@ -12,6 +12,7 @@ use std::io;
 use std::path::Path;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 
@@ -196,7 +197,8 @@ impl Store {
     ///
     /// The walk stays inside the store rather than being handed out as an
     /// iterator, so the transaction it runs in is not something a caller can
-    /// hold open, and no verb ever enumerates the corpus for an agent.
+    /// hold open. The one verb that enumerates the corpus, `list`, walks it
+    /// with [`ages`](Self::ages) and hands back no text and no vector.
     ///
     /// `visit` may fail, and the walk stops where it does. A caller that can
     /// tell something is wrong at one document has no way to say so once the
@@ -225,6 +227,38 @@ impl Store {
             visit(document, embeddings)?;
         }
         Ok(())
+    }
+
+    /// Every origin held, with when its document was read and the ttl given
+    /// for it, in the order the store files them.
+    ///
+    /// Crate-visible, as [`scan`](Self::scan) is: `list` is the vocabulary's
+    /// name for this walk. It runs in one read transaction, so the answer is
+    /// one moment of the corpus, and it writes nothing. Each record's checksum
+    /// is checked before its two facts are believed, and nothing past them is
+    /// decoded.
+    ///
+    /// # Errors
+    ///
+    /// The disk, which is weather; and a record or key this layout cannot
+    /// read.
+    pub(crate) fn ages(&self) -> io::Result<Vec<(Origin, SystemTime, Duration)>> {
+        let read = self.database.begin_read().map_err(io::Error::other)?;
+        crate::benchmark::record_read_transaction();
+        let documents = read.open_table(DOCUMENTS).map_err(io::Error::other)?;
+        let mut ages = Vec::new();
+        for entry in documents.iter().map_err(io::Error::other)? {
+            let (key, value) = entry.map_err(io::Error::other)?;
+            let origin = Origin::parse(key.value()).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the store holds a key that is not an origin",
+                )
+            })?;
+            let (fetched_at, ttl) = record::freshness(value.value())?;
+            ages.push((origin, fetched_at, ttl));
+        }
+        Ok(ages)
     }
 
     /// Whether this store carries `stamp`, writing it first if the file is
@@ -619,6 +653,54 @@ mod tests {
             unreachable!()
         };
         assert_ne!(read, embeddings);
+    }
+
+    #[test]
+    fn a_record_whose_age_was_altered_is_not_believed() {
+        let model = model("test");
+        let document = document("a.md", "one two three four");
+        let Ok(bytes) = record::encode(&document, &pair(&model), &model) else {
+            unreachable!()
+        };
+        let Ok((fetched_at, ttl)) = record::freshness(&bytes) else {
+            unreachable!()
+        };
+        assert_eq!(fetched_at, document.fetched_at());
+        assert_eq!(ttl, document.ttl());
+        // The first byte of the record is the low byte of `fetched_at`'s
+        // seconds, so turning it over names another moment that still reads
+        // as one. The checksum is what refuses it.
+        let mut altered = bytes;
+        let Some(byte) = altered.first_mut() else {
+            unreachable!()
+        };
+        *byte ^= 0x01;
+        assert!(record::freshness(&altered).is_err());
+    }
+
+    #[test]
+    fn ages_name_every_origin_with_the_age_its_record_holds() {
+        let path = path("ages");
+        let model = model("test");
+        let store = store(&path, &model);
+        let first = document("a.md", "one two three four");
+        let second = document("b.md", "five six seven eight");
+        let (Ok(()), Ok(())) = (
+            store.replace(&second, &pair(&model)),
+            store.replace(&first, &pair(&model)),
+        ) else {
+            unreachable!()
+        };
+        let Ok(ages) = store.ages() else {
+            unreachable!()
+        };
+        assert_eq!(
+            ages,
+            vec![
+                (first.origin().clone(), first.fetched_at(), first.ttl()),
+                (second.origin().clone(), second.fetched_at(), second.ttl()),
+            ]
+        );
     }
 
     #[test]

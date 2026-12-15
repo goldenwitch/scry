@@ -26,7 +26,7 @@ It writes no logs to stdout. It supports MCP protocol version `2025-06-18`, the
 `initialize` request, the `notifications/initialized` notification, `ping`,
 `tools/list`, and `tools/call`. Tool use before initialization is rejected.
 
-The server advertises exactly five tools, one for each public library verb:
+The server advertises exactly six tools, one for each public library verb:
 
 | Tool | Arguments | Successful structured content |
 | --- | --- | --- |
@@ -35,6 +35,7 @@ The server advertises exactly five tools, one for each public library verb:
 | `search` | `query: string`, `count: integer >= 1` | `{ hits: [...] }` |
 | `neighbours` | `handle: handle`, `count: integer >= 1` | `{ passages: [...] }` |
 | `provenance` | `handle: handle` | `{ chunk: ..., fetched_at: ..., ttl_seconds: ... }` |
+| `list` | none | `{ items: [...] }` |
 
 The server accepts no additional tool arguments. `ttl_seconds` may be zero;
 the library receives it as a `Duration` without a default being invented.
@@ -87,6 +88,40 @@ remain visible. Each successful member has its own per-origin commit and
 The process remains synchronous. A client disconnect or lost response does
 not cancel work or roll back committed members, and a retry is a new set
 upsert rather than an assumption about the lost report.
+
+### List
+
+`list` takes an empty argument object, or none. It is read-only: it fetches no
+origin, embeds nothing, writes nothing, and refreshes no `fetched_at` or `ttl`.
+`add` remains an unconditional fetch-and-replace upsert, so a caller that wants
+to skip fresh sources lists first and adds only the origins that are missing or
+expired.
+
+The structured result is:
+
+```json
+{
+  "items": [
+    {
+      "origin": "...",
+      "fetched_at": { "unix_seconds": 1700000000, "nanoseconds": 0 },
+      "ttl_seconds": 3600,
+      "expired": false
+    }
+  ]
+}
+```
+
+Items are every stored origin, once each, in canonical origin order. An empty
+corpus answers `{ "items": [] }`. `fetched_at` and `ttl_seconds` are the
+persisted values, in the same form `provenance` uses. `expired` is the
+vocabulary's `expired` projection evaluated once, at the moment the server
+answers: `true` when the time since `fetched_at` is greater than `ttl_seconds`.
+It is advisory, exactly as it is for `provenance`.
+
+`list` is advertised with an `outputSchema` describing this shape and with the
+annotations `readOnlyHint: true`, `idempotentHint: true`, and
+`openWorldHint: false`.
 
 ## Handle wire form
 

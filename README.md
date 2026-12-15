@@ -15,7 +15,9 @@ material to be copied into every prompt.
 
 The corpus is persistent and freshness is explicit. scry records when source
 material was collected and the requested lifetime for that material; it does
-not refetch sources in the background.
+not refetch sources in the background. An agent can list the sources the corpus
+holds, with when each was collected and whether its lifetime has passed, and
+refresh only the ones that need it.
 
 The connected MCP harness discovers the server's available capabilities and
 their input and output shapes at runtime. This README covers the product and

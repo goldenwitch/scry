@@ -17,6 +17,7 @@ handle     ::= chunk digest
 passage    ::= handle text
 hit        ::= passage score
 provenance ::= chunk fetched_at ttl
+listing    ::= origin fetched_at ttl
 model      ::= name dimension limit
 embedding  ::= model vector
 vector     ::= float*
@@ -57,6 +58,9 @@ offsets into `text`. Only the model's tokenizer relates the two, so `slice`
 counts in tokens and cuts at offsets — and a chunk too large to embed cannot be
 constructed.
 
+A `listing` is what the corpus holds under one `origin`, said without its
+text: the origin, when its document was read, and the ttl given for it.
+
 `origins` is a canonical set, not an ordered list. It contains no duplicate
 origins after normalization, and the set's canonical order is the order in
 which `add` reports its results.
@@ -96,6 +100,7 @@ delete     : origin       -> ()
 search     : query count  -> hit*
 neighbours : handle count -> passage* | Stale(origin) | Gone(origin)
 provenance : handle       -> provenance | Stale(origin) | Gone(origin)
+list       :              -> listing*
 ```
 
 Every verb but `open` is called on `$corpus`. All of them read it; only `add`
@@ -104,8 +109,8 @@ recognises it but does not load one.
 
 `ttl` is supplied by every `add`; there is no default, and one ttl is shared by
 the whole set. `expired` is advisory — nothing is excluded from `search`, and
-nothing refetches itself. Whoever holds a `provenance` computes it, from the
-`fetched_at` and `ttl` in it. It is a different claim from `Stale`: one says
+nothing refetches itself. Whoever holds a `provenance` or a `listing` computes
+it, from the `fetched_at` and `ttl` in it. It is a different claim from `Stale`: one says
 the material has aged, the other says this text is no longer there.
 
 `add` processes canonical origins sequentially. It fetches, cuts, embeds, and
@@ -116,6 +121,13 @@ members are `NotAttempted`. An empty set performs no work.
 
 `delete` on an origin holding nothing is a no-op, as `add` replaces without
 asking what was there.
+
+`list` answers with one `listing` per document held, in canonical origin order,
+and an empty corpus lists as nothing. It reads the corpus at one moment and
+does nothing else: no origin is fetched, nothing is embedded, and no
+`fetched_at` or `ttl` is refreshed. A caller that indexes incrementally uses it
+to see which origins are missing or expired before it calls `add`; `add` itself
+still replaces whatever it is given.
 
 `Stale` says the text at that span is no longer the text the handle was cut
 from. `Gone` says the document is no longer held. `NotFound` says there are no

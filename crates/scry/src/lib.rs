@@ -15,6 +15,7 @@
 //! | `passage` | [`Passage`] |
 //! | `hit` | [`Hit`] |
 //! | `provenance` | [`Provenance`] |
+//! | `listing` | [`Listing`] |
 //! | `model` | [`Model`] |
 //! | `embedding` | `Embedding` |
 //! | `vector` | `Vector` |
@@ -36,9 +37,10 @@
 //! [`Embed::model`] is the only thing that yields it, so a store cannot be
 //! stamped with a name no [`Embed`] produces.
 //!
-//! What a caller can call is [`Store::open`] and the five verbs — [`add`],
-//! [`delete`], [`search`], [`neighbours`] and [`provenance`] — over the two
-//! seams they take, which are built with [`Embed::load`] and [`Slice::new`].
+//! What a caller can call is [`Store::open`] and the six verbs — [`add`],
+//! [`delete`], [`search`], [`neighbours`], [`provenance`] and [`list`] — over
+//! the two seams they take, which are built with [`Embed::load`] and
+//! [`Slice::new`].
 //! Everything else here is a value in flight: minted by scry and read by a
 //! caller. A handle may also be rehydrated after transport with
 //! [`Handle::from_parts`]; the verbs still verify its claim against the corpus.
@@ -48,6 +50,7 @@
 //! [`search`]: Store::search
 //! [`neighbours`]: Store::neighbours
 //! [`provenance`]: Store::provenance
+//! [`list`]: Store::list
 //!
 //! The five failures are [`AddRefusal`], [`HandleRefusal`] and
 //! [`Incompatible`], grouped as the verbs that answer with them are.
@@ -85,6 +88,7 @@ mod handle;
 mod hit;
 mod incompatible;
 mod limit;
+mod list;
 mod model;
 mod neighbours;
 mod origin;
@@ -115,6 +119,7 @@ pub use crate::embed::{Embed, PASSAGE_MICROBATCH_SIZE};
 pub use crate::handle::Handle;
 pub use crate::hit::Hit;
 pub use crate::incompatible::Incompatible;
+pub use crate::list::Listing;
 pub use crate::model::Model;
 pub use crate::origin::Origin;
 pub use crate::passage::Passage;

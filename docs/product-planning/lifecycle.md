@@ -54,7 +54,7 @@ Embed::load(cache)
 
 The store receives the model already loaded by the embed seam. It does not load
 one itself. The library's public caller then holds the two seams and invokes the
-five verbs on `Store`.
+six verbs on `Store`.
 
 ## 5. Validate the library
 
@@ -131,7 +131,7 @@ The editor-side sequence is:
     -> VS Code starts scry-mcp
     -> VS Code sends initialize
     -> VS Code sends tools/list
-    -> VS Code caches the five discovered tools
+    -> VS Code caches the six discovered tools
 ```
 
 Starting or discovering an MCP server does not require a Chat message. In
