@@ -24,8 +24,9 @@ const USAGE: &str = "usage:
     scry-benchmarks [--cache PATH] [--model PATH] [--output PATH] [--check PATH]
                     [--add-only]
                     [--scale]
+                    [--memory] [--memory-output PATH] [--memory-check PATH]
                     [--prepare-cache]
-				   [--batch-size N] [--sequence-length N]
+                    [--batch-size N] [--sequence-length N]
 
 The v1 baseline is fixed to batch size 1 and sequence length 32.
 The model path defaults to PATH/<pinned-revision>/model.onnx under the cache.
@@ -33,7 +34,11 @@ The cache defaults to SCRY_MODEL_CACHE or the system temporary directory.
 The output defaults to benchmarks/baseline-v1.json.
 --add-only runs the diagnostic add workload matrix and writes no artifact.
 --scale runs the large-origin memory diagnostic and writes no artifact.
---memory writes or checks the separate shape-aware memory artifact.";
+--memory writes or checks the separate shape-aware memory artifact.
+--memory-output PATH writes the memory artifact to PATH, creating its parent
+directory; it defaults to benchmarks/memory-v1.json and implies --memory.
+--memory-check PATH compares the memory artifact against PATH and writes
+nothing; it implies --memory.";
 
 #[derive(Clone, Copy)]
 enum Mode {
